@@ -2,17 +2,11 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings
 
 
-class AzureOpenAISettings(BaseSettings):
-    """Configuration settings for OpenAI API."""
-
-    azure_open_ai_api_key: SecretStr
-    llm_model: str = "gpt-4.1-nano"
-    llm_deployment: str = "gpt-4.1-nano"
-    llm_api_version: str = "2024-12-01-preview"
-    endpoint: str = "https://uksouth.api.cognitive.microsoft.com/"
-    embedding_model: str = "text-embedding-3-large"
-    dimensions: int = 3072
-    deployment: str = "text-embedding-3-large"
+class BedrockSettings(BaseSettings):
+    embedding_model: str = "amazon.titan-embed-text-v2:0"
+    llm_model_id: str = "amazon.nova-micro-v1:0"
+    llm_inference_profile_arn: str = "arn:aws:bedrock:eu-west-1:116981790801:inference-profile/eu.amazon.nova-2-lite-v1:0"
+    dimensions: int = 1024
 
 
 class MeilisearchSettings(BaseSettings):

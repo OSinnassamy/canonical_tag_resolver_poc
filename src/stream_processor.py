@@ -13,7 +13,7 @@ from aws_lambda_powertools.utilities.data_classes.dynamo_db_stream_event import 
 from aws_lambda_powertools.utilities.typing import LambdaContext
 
 from src.shared import (
-    get_azure_settings,
+    get_bedrock_settings,
     get_meili_client,
     get_meili_settings,
     get_vector_store,
@@ -30,12 +30,12 @@ def add_to_vector_store(canonical_key: str) -> None:
 
     Uses cached vector store to avoid updating index settings on every call.
     """
-    azure_settings = get_azure_settings()
+    bedrock_settings = get_bedrock_settings()
     vector_store = get_vector_store()
 
     vector_store.add_texts(
         texts=[canonical_key],
-        embedder_name=azure_settings.embedding_model,
+        embedder_name=bedrock_settings.embedding_model,
     )
 
 

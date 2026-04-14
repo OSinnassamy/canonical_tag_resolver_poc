@@ -3,6 +3,7 @@ from decimal import Decimal
 from functools import lru_cache
 from http import HTTPStatus
 from typing import Any
+import requests
 
 import boto3
 from aws_lambda_powertools import Logger, Metrics, Tracer
@@ -14,7 +15,7 @@ from botocore.exceptions import ClientError
 from langchain_community.vectorstores import Meilisearch
 from langchain_core.output_parsers import JsonOutputParser
 from langchain_core.prompts import PromptTemplate
-from langchain_openai import AzureChatOpenAI, AzureOpenAIEmbeddings
+from langchain_aws import BedrockEmbeddings, ChatBedrockConverse
 from meilisearch import Client as MeiliClient
 
 from src.models import (
@@ -35,7 +36,7 @@ from src.models import (
     SearchResponse,
     SearchResult,
 )
-from src.settings import AzureOpenAISettings, DynamoDBSettings, MeilisearchSettings
+from src.settings import DynamoDBSettings, MeilisearchSettings, BedrockSettings
 
 # Initialize Powertools
 logger = Logger()
@@ -60,10 +61,9 @@ def get_dynamodb_table():
     return dynamodb.Table(dynamodb_settings.canonical_tags_table)  # pyright: ignore[reportAttributeAccessIssue]
 
 
-@lru_cache(maxsize=1)
-def get_azure_settings() -> AzureOpenAISettings:
-    """Get or create Azure OpenAI settings (cached)."""
-    return AzureOpenAISettings()  # pyright: ignore[reportCallIssue]
+def get_bedrock_settings() -> BedrockSettings:
+    """Get or create AWS Bedrock settings (cached)."""
+    return BedrockSettings()
 
 
 @lru_cache(maxsize=1)
@@ -82,6 +82,7 @@ def get_dynamodb_settings() -> DynamoDBSettings:
 def get_meili_client() -> MeiliClient:
     """Get or create Meilisearch client (cached)."""
     meili_settings = get_meili_settings()
+
     return MeiliClient(
         meili_settings.meili_url,
         meili_settings.meli_master_key.get_secret_value(),
@@ -89,26 +90,19 @@ def get_meili_client() -> MeiliClient:
 
 
 @lru_cache(maxsize=1)
-def get_embeddings() -> AzureOpenAIEmbeddings:
-    """Get or create Azure OpenAI embeddings (cached)."""
-    azure_settings = get_azure_settings()
-    return AzureOpenAIEmbeddings(
-        model=azure_settings.embedding_model,
-        azure_endpoint=azure_settings.endpoint,
-        api_key=azure_settings.azure_open_ai_api_key,
+def get_embeddings() -> BedrockEmbeddings:
+    bedrock_settings = BedrockSettings()
+    return BedrockEmbeddings(
+        model_id=bedrock_settings.embedding_model,
+        model_kwargs={"dimensions": bedrock_settings.dimensions},
     )
 
 
 @lru_cache(maxsize=1)
-def get_chat_model() -> AzureChatOpenAI:
-    """Get or create Azure OpenAI chat model (cached)."""
-    azure_settings = get_azure_settings()
-    return AzureChatOpenAI(
-        azure_deployment=azure_settings.llm_deployment,
-        azure_endpoint=azure_settings.endpoint,
-        api_key=azure_settings.azure_open_ai_api_key,
-        api_version="2024-02-15-preview",
-        temperature=0,
+def get_chat_model() -> ChatBedrockConverse:
+    bedrock_settings = get_bedrock_settings()
+    return ChatBedrockConverse(
+        model_id=bedrock_settings.llm_inference_profile_arn, provider="amazon"
     )
 
 
@@ -122,13 +116,13 @@ def get_vector_store() -> Meilisearch:
     meili_settings = get_meili_settings()
     meili_client = get_meili_client()
     embeddings = get_embeddings()
-    azure_settings = get_azure_settings()
+    bedrock_settings = get_bedrock_settings()
 
     embedders = {
-        azure_settings.embedding_model: {
+        bedrock_settings.embedding_model: {
             "source": "userProvided",
-            "dimensions": azure_settings.dimensions,
-        },
+            "dimensions": bedrock_settings.dimensions,
+        }
     }
 
     return Meilisearch(
@@ -236,13 +230,12 @@ def search_topics(request: SearchRequest) -> dict[str, Any]:
     logger.info(f"Searching for: {request.query}")
 
     try:
-        azure_settings = get_azure_settings()
+        bedrock_settings = get_bedrock_settings()
         vector_store = get_vector_store()
-
         search_results = vector_store.similarity_search_with_score(
             request.query,
             k=request.k,
-            embedder_name=azure_settings.embedding_model,
+            embedder_name=bedrock_settings.embedding_model,
         )
 
         results = [
@@ -334,19 +327,27 @@ def resolve_canonical_key(request: ResolveRequest) -> dict[str, Any]:
             logger.error(f"Error querying alias in DynamoDB: {e}")
 
         logger.info("No exact match found, searching vector store for similar keys")
-        azure_settings = get_azure_settings()
+        bedrock_settings = get_bedrock_settings()
         vector_store = get_vector_store()
+        logger.info("%s, %s", request.query, request.k)
 
         search_results = vector_store.similarity_search_with_score(
             request.query,
             k=request.k,
-            embedder_name=azure_settings.embedding_model,
+            embedder_name=bedrock_settings.embedding_model,
         )
 
         suggestions = []
         auto_merged_to = None
 
-        for doc, score in search_results:
+        # Threshold added to reduce llm reviews
+        threshold = 0.8
+
+        results_to_eval = [
+            result for result in search_results if result[1] >= threshold
+        ]
+
+        for doc, score in results_to_eval:
             llm_review = None
 
             if request.enable_llm_review:
